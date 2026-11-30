@@ -48,6 +48,7 @@ import com.xiecc.seeWeather.base.BaseActivity;
 import com.xiecc.seeWeather.base.C;
 import com.xiecc.seeWeather.common.PLog;
 import com.xiecc.seeWeather.common.utils.CheckVersion;
+import com.xiecc.seeWeather.common.utils.RxUtils;
 import com.xiecc.seeWeather.common.utils.Util;
 import com.xiecc.seeWeather.component.ImageLoader;
 import com.xiecc.seeWeather.component.RetrofitSingleton;
@@ -62,6 +63,8 @@ import com.xiecc.seeWeather.modules.setting.ui.SettingActivity;
 import java.util.Calendar;
 import rx.Observable;
 import rx.Observer;
+import rx.Subscription;
+import rx.schedulers.Schedulers;
 
 // TODO: 16/5/18  config.gradle 未提示 整合 retrofit 的使用
 public class MainActivity extends BaseActivity implements NavigationView.OnNavigationItemSelectedListener,
@@ -82,6 +85,8 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
     private Weather mWeather = new Weather();
     private WeatherAdapter mAdapter;
     private Observer<Weather> observer;
+    private Subscription mPermissionSubscription;
+    private Subscription mWeatherSubscription;
     private long exitTime = 0; ////记录第一次点击的时间
 
     //声明AMapLocationClient类对象
@@ -101,7 +106,7 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
         startService(new Intent(this, AutoUpdateService.class));
         CheckVersion.checkVersion(this, fab);
         // https://github.com/tbruyelle/RxPermissions
-        RxPermissions.getInstance(this).request(Manifest.permission.ACCESS_COARSE_LOCATION)
+        mPermissionSubscription = RxPermissions.getInstance(this).request(Manifest.permission.ACCESS_COARSE_LOCATION)
             .subscribe(granted -> {
                 if (granted) {
                     location();
@@ -331,12 +336,6 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
 
             @Override
             public void onNext(Weather weather) {
-                if (mSetting.getAutoUpdate() == 0) {
-                    aCache.put(C.WEATHER_CACHE, weather);
-                } else {
-                    aCache.put(C.WEATHER_CACHE, weather,
-                        (mSetting.getAutoUpdate() * Setting.ONE_HOUR));//默认3小时后缓存失效
-                }
                 mWeather.status = weather.status;
                 mWeather.aqi = weather.aqi;
                 mWeather.basic = weather.basic;
@@ -359,8 +358,10 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
      * 优先网络
      */
     private void load() {
-        Observable.concat(fetchDataByNetWork(), fetchDataByCache())
+        RxUtils.unsubscribe(mWeatherSubscription);
+        mWeatherSubscription = Observable.concat(fetchDataByNetWork(), fetchDataByCache())
             .first(weather -> weather != null)
+            .compose(RxUtils.rxSchedulerHelper())
             .doOnError(throwable -> {
                 mErroImageView.setVisibility(View.VISIBLE);
                 mRecyclerView.setVisibility(View.GONE);
@@ -383,7 +384,7 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
         return Observable.defer(() -> {
             Weather weather = (Weather) aCache.getAsObject(C.WEATHER_CACHE);
             return Observable.just(weather);
-        });
+        }).subscribeOn(Schedulers.io());
     }
 
     /**
@@ -396,6 +397,16 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
             .onErrorReturn(throwable -> {
                 PLog.e(throwable.getMessage());
                 return null;
+            })
+            .filter(weather -> weather != null)
+            .observeOn(Schedulers.io())
+            .doOnNext(weather -> {
+                if (mSetting.getAutoUpdate() == 0) {
+                    aCache.put(C.WEATHER_CACHE, weather);
+                } else {
+                    aCache.put(C.WEATHER_CACHE, weather,
+                        (mSetting.getAutoUpdate() * Setting.ONE_HOUR));//默认3小时后缓存失效
+                }
             });
     }
 
@@ -484,10 +495,15 @@ public class MainActivity extends BaseActivity implements NavigationView.OnNavig
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
+        RxUtils.unsubscribe(mPermissionSubscription);
+        RxUtils.unsubscribe(mWeatherSubscription);
         if (mLocationClient != null) {
+            mLocationClient.stopLocation();
             mLocationClient.unRegisterLocationListener(this);
+            mLocationClient.onDestroy();
+            mLocationClient = null;
         }
+        super.onDestroy();
     }
 
     @Override

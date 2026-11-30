@@ -10,6 +10,8 @@ import android.os.IBinder;
 import com.xiecc.seeWeather.R;
 import com.xiecc.seeWeather.base.C;
 import com.xiecc.seeWeather.common.ACache;
+import com.xiecc.seeWeather.common.PLog;
+import com.xiecc.seeWeather.common.utils.RxUtils;
 import com.xiecc.seeWeather.common.utils.Util;
 import com.xiecc.seeWeather.component.RetrofitSingleton;
 import com.xiecc.seeWeather.modules.main.domain.Weather;
@@ -18,6 +20,8 @@ import com.xiecc.seeWeather.modules.setting.Setting;
 import java.util.concurrent.TimeUnit;
 import rx.Observable;
 import rx.Subscription;
+import rx.android.schedulers.AndroidSchedulers;
+import rx.schedulers.Schedulers;
 import rx.subscriptions.CompositeSubscription;
 
 /**
@@ -35,6 +39,7 @@ public class AutoUpdateService extends Service {
     // 在生命周期的某个时刻取消订阅。一个很常见的模式就是使用CompositeSubscription来持有所有的Subscriptions，然后在onDestroy()或者onDestroyView()里取消所有的订阅
     private CompositeSubscription mCompositeSubscription;
     private Subscription mNetSubcription;
+    private Subscription mWeatherSubscription;
 
     private boolean isUnsubscribed = true;
 
@@ -86,11 +91,19 @@ public class AutoUpdateService extends Service {
         if (cityName != null) {
             cityName = Util.replaceCity(cityName);
         }
-        RetrofitSingleton.getInstance().fetchWeather(cityName)
-            .subscribe(weather -> {
-                mAcache.put(C.WEATHER_CACHE, weather);
-                normalStyleNotification(weather);
-            });
+        RxUtils.unsubscribe(mWeatherSubscription);
+        mWeatherSubscription = RetrofitSingleton.getInstance().fetchWeather(cityName)
+            .observeOn(Schedulers.io())
+            .doOnNext(weather -> mAcache.put(C.WEATHER_CACHE, weather))
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe(this::normalStyleNotification, throwable -> PLog.e(throwable.toString()));
+    }
+
+    @Override
+    public void onDestroy() {
+        RxUtils.unsubscribe(mWeatherSubscription);
+        mCompositeSubscription.unsubscribe();
+        super.onDestroy();
     }
 
     private void normalStyleNotification(Weather weather) {
